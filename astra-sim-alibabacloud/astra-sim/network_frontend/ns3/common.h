@@ -41,6 +41,8 @@
 #include <ns3/sim-setting.h>
 #include <ns3/switch-node.h>
 #include <ns3/nvswitch-node.h>
+#include <ns3/qbb-net-device.h>
+#include <ns3/broadcom-egress-queue.h>
 #include <atomic>
 #include <cerrno>
 #include <cstring>
@@ -78,6 +80,26 @@ double pint_log_base = 1.05;
 double pint_prob = 1.0;
 // FIX-011: ns-3 run number of all random streams; 1 is the ns-3 default
 int64_t seed = 1;
+// FIX-028: RC2 baselines on persistent connections (FIX-025). QPS_PER_CONNECTION: QPs per connection (NCCL_IB_QPS_PER_CONNECTION);
+// QP_SPLIT 1: every message split evenly over them (NCCL_IB_SPLIT_DATA_ON_QPS=1), 0: messages take them in turn.
+// SPORT_PLAN_FILE: sports chosen before the run for the connections listed (ideal sport assignment, a reference bound);
+// CONN_OUTPUT_FILE: the connections of this run with their bytes, written at the end (the input of a plan).
+uint32_t qps_per_conn = 1;
+uint32_t qp_split = 1;
+// FIX-029 (G5): PRIORITY_SCHED 1 sends the data of a smaller pg first, at NICs (among QPs) and switches (queues 1-7);
+// 0 is the original round robin. COLL_PG: the pg of collective flows (injected flows carry theirs in FLOW_FILE).
+uint32_t priority_sched = 0;
+uint32_t coll_pg = 3;
+// FIX-030 (RC3 framework-layer baselines): FW_SCHED 1 = ByteScheduler-style sender scheduling: every GPU releases its
+// transfers (injected flows cut into FW_CHUNK_BYTES chunks; collective messages whole) by class priority (the flow's pg
+// in FLOW_FILE, COLL_PG for collectives; smaller first), then in order of readiness, keeping at most FW_CREDIT_BYTES
+// in flight; the network sees one priority (pg 3). FW_SCHED 2 = Sincronia-style coflow ordering (see entry.h).
+uint32_t fw_sched = 0;
+uint64_t fw_chunk = 1048576, fw_credit = 4194304;
+std::string coflow_file;
+std::string sinc_log_file;  // FIX-030: optional log of the coordinator's decisions (time, flow, coflow, rank, pg)
+uint64_t fw_tick_ns = 1000;
+std::string sport_plan_file, conn_output_file;
 // FIX-010: explicit per-node RNG streams (stream + node id)
 const int64_t ECN_STREAM_BASE = 1 << 20;
 const int64_t PINT_SWITCH_STREAM_BASE = 2 << 20;
@@ -770,6 +792,30 @@ bool ReadConf(string network_topo,string network_conf) {
         conf >> pint_prob;
       } else if (key.compare("SEED") == 0) {
         conf >> seed;
+      } else if (key.compare("QPS_PER_CONNECTION") == 0) {
+        conf >> qps_per_conn;
+      } else if (key.compare("QP_SPLIT") == 0) {
+        conf >> qp_split;
+      } else if (key.compare("PRIORITY_SCHED") == 0) {
+        conf >> priority_sched;
+      } else if (key.compare("COLL_PG") == 0) {
+        conf >> coll_pg;
+      } else if (key.compare("FW_SCHED") == 0) {
+        conf >> fw_sched;
+      } else if (key.compare("FW_CHUNK_BYTES") == 0) {
+        conf >> fw_chunk;
+      } else if (key.compare("FW_CREDIT_BYTES") == 0) {
+        conf >> fw_credit;
+      } else if (key.compare("COFLOW_FILE") == 0) {
+        conf >> coflow_file;
+      } else if (key.compare("SINC_LOG_FILE") == 0) {
+        conf >> sinc_log_file;
+      } else if (key.compare("FW_TICK_NS") == 0) {
+        conf >> fw_tick_ns;
+      } else if (key.compare("SPORT_PLAN_FILE") == 0) {
+        conf >> sport_plan_file;
+      } else if (key.compare("CONN_OUTPUT_FILE") == 0) {
+        conf >> conn_output_file;
       }
       fflush(stdout);
     }
@@ -786,6 +832,28 @@ void SetConfig() {
   }
   RngSeedManager::SetRun(seed);
   std::cout << "seed: " << seed << std::endl;
+  if (fw_sched > 2 || fw_chunk == 0 || fw_credit == 0 || fw_tick_ns == 0 || (fw_sched == 2 && coflow_file.empty())) {
+    std::cerr << "FW_SCHED must be 0-2, FW_CHUNK_BYTES, FW_CREDIT_BYTES and FW_TICK_NS positive; FW_SCHED 2 needs COFLOW_FILE" << std::endl;
+    exit(-1);
+  }
+  if (fw_sched)
+    std::cout << "framework scheduling: " << (fw_sched == 1 ? "ByteScheduler-style, chunk " + std::to_string(fw_chunk) +
+              ", credit " + std::to_string(fw_credit) : "Sincronia-style, tick " + std::to_string(fw_tick_ns) + " ns") << std::endl;
+  if (priority_sched > 1 || coll_pg < 1 || coll_pg > 7) {
+    std::cerr << "PRIORITY_SCHED must be 0 or 1 and COLL_PG 1-7" << std::endl;
+    exit(-1);
+  }
+  RdmaEgressQueue::s_strictPriority = priority_sched;  // FIX-029
+  BEgressQueue::s_strictPriority = priority_sched;
+  if (priority_sched || coll_pg != 3)
+    std::cout << "priorities: " << (priority_sched ? "strict" : "round robin") << ", collective pg " << coll_pg << std::endl;
+  if (qps_per_conn < 1 || qps_per_conn > 256 || qp_split > 1) {
+    std::cerr << "QPS_PER_CONNECTION must be 1-256 and QP_SPLIT 0 or 1" << std::endl;
+    exit(-1);
+  }
+  if (qps_per_conn != 1 || qp_split != 1 || !sport_plan_file.empty())
+    std::cout << "connections: " << qps_per_conn << " QPs, split " << qp_split
+              << (sport_plan_file.empty() ? "" : ", sport plan " + sport_plan_file) << std::endl;
 
   Config::SetDefault("ns3::QbbNetDevice::PauseTime", UintegerValue(pause_time));
   Config::SetDefault("ns3::QbbNetDevice::QcnEnabled", BooleanValue(enable_qcn));

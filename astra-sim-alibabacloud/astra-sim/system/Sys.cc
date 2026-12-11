@@ -41,6 +41,7 @@ std::atomic<bool> Sys::g_sys_inCriticalSection(false);
 Tick Sys::offset = 0;
 uint8_t* Sys::dummy_data = new uint8_t[2];
 std::vector<Sys*> Sys::all_generators;
+AstraNetworkAPI* Sys::clock_NI = nullptr;
 
 Sys::~Sys() {
   end_sim_time = std::chrono::high_resolution_clock::now();
@@ -153,6 +154,8 @@ Sys::Sys(
 
   start_sim_time = std::chrono::high_resolution_clock::now();
   this->NI = NI;
+  if (clock_NI == nullptr)  // FIX-026: constructed one by one before the simulation runs
+    clock_NI = NI;
   this->MEM = MEM;
   this->id = id;
   this->npu_offset=npu_offset;
@@ -1237,6 +1240,7 @@ CollectivePhase Sys::generate_collective_phase(
                         channels.size(),
                         nccl_info->algorithm,
                         nccl_info->protocol));
+                static_cast<NcclFlowModel*>(vn.algorithm)->comm_id = comm_ps; // FIX-025: the communicator of its connections
                 return vn;
               } else if(nccl_info->algorithm == NCCL_ALGO_TREE) {
                 std::shared_ptr<MockNccl::FlowModels> TreeFlowModels;
@@ -1263,6 +1267,7 @@ CollectivePhase Sys::generate_collective_phase(
                         treechannels.size(),
                         nccl_info->algorithm,
                         nccl_info->protocol));
+                static_cast<NcclFlowModel*>(vn.algorithm)->comm_id = comm_ps; // FIX-025: the communicator of its connections
                 return vn;
 
               } else if(nccl_info->algorithm == NCCL_ALGO_NVLS) {
@@ -1315,6 +1320,7 @@ CollectivePhase Sys::generate_collective_phase(
                         treechannels.size(),
                         nccl_info->algorithm,
                         nccl_info->protocol));
+                static_cast<NcclFlowModel*>(vn.algorithm)->comm_id = comm_ps; // FIX-025: the communicator of its connections
                 return vn;
               } else if(nccl_info->algorithm == NCCL_ALGO_PAT) {
                 // PAT uses Ring-like topology (genPATFlowModels delegates to Ring)
@@ -1341,6 +1347,7 @@ CollectivePhase Sys::generate_collective_phase(
                         pat_channels.size(),
                         nccl_info->algorithm,
                         nccl_info->protocol));
+                static_cast<NcclFlowModel*>(vn.algorithm)->comm_id = comm_ps; // FIX-025: the communicator of its connections
                 return vn;
               }
 
@@ -1733,6 +1740,12 @@ void Sys::exitSimLoop(std::string msg) {
   return;
 }
 Tick Sys::boostedTick() {
+  // FIX-026: every network returns the same simulator time. Reading all_generators raced with another LP's thread
+  // deleting the Sys it found (a rank whose workload finished), so the time comes from a network that lives on.
+  if (clock_NI != nullptr) {
+    Tick tick = clock_NI->sim_get_time().time_val / CLOCK_PERIOD;  // as below
+    return tick + offset;
+  }
   Sys* ts = all_generators[0];
   if (ts == nullptr) {
     for (int i = 1; i < all_generators.size(); i++) {

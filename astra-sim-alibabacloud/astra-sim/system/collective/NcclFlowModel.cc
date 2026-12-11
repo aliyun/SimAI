@@ -578,6 +578,7 @@ bool NcclFlowModel::ready(int channel_id, int flow_id) {
   snd_req.flowTag.tag_id = layer_num * flow_model.chunk_count * m_channels +
       flow_model.channel_id * flow_model.chunk_count + flow_model.chunk_id;
   snd_req.flowTag.channel_id = channel_id;
+  snd_req.flowTag.comm = comm_id; // FIX-025
   snd_req.flowTag.flow_size = flow_model.flow_size;
   snd_req.flowTag.current_flow_id = flow_id;
   snd_req.flowTag.chunk_id = flow_model.chunk_id;
@@ -713,6 +714,7 @@ bool NcclFlowModel::phy_ready(int channel_id,int flow_id) {
   snd_req.flowTag.tag_id = layer_num * flow_model.chunk_count * m_channels +
       flow_model.channel_id * flow_model.chunk_count + flow_model.chunk_id;
   snd_req.flowTag.channel_id = channel_id;
+  snd_req.flowTag.comm = comm_id; // FIX-025
   snd_req.flowTag.flow_size = flow_model.flow_size;
   snd_req.flowTag.current_flow_id = flow_id;
   snd_req.flowTag.chunk_id = flow_model.chunk_id;

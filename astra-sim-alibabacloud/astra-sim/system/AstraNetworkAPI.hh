@@ -47,6 +47,8 @@ struct ncclFlowTag {
   int algorithm = -1; // NCCL_ALGO_UNDEF
   int protocol  = -1; // NCCL_PROTO_UNDEF
   int gpus_per_node = -1; // for link type detection (NVLINK vs NET); -1 = use fallback 8
+  int comm = -1; // FIX-025: communicator (ParallelStrategy) of the flow; -1 = unknown. Flows of one communicator,
+                 // channel and pair share one connection (one QP, fixed sport) in the ns-3 frontend
   ncclFlowTag():
     channel_id(-1),
     chunk_id(-1),
