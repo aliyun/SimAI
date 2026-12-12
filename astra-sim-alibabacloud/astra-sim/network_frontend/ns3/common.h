@@ -90,6 +90,9 @@ uint32_t qp_split = 1;
 // 0 is the original round robin. COLL_PG: the pg of collective flows (injected flows carry theirs in FLOW_FILE).
 uint32_t priority_sched = 0;
 uint32_t coll_pg = 3;
+// FIX-031: NIC_TOKEN_BUCKET 1 (default): QPs are paced by a token bucket holding one packet (the wait behind other
+// QPs' packets is made up); 0: the next packet may start one gap after the last one's actual start (HPCC simulator).
+uint32_t nic_token_bucket = 1;
 // FIX-030 (RC3 framework-layer baselines): FW_SCHED 1 = ByteScheduler-style sender scheduling: every GPU releases its
 // transfers (injected flows cut into FW_CHUNK_BYTES chunks; collective messages whole) by class priority (the flow's pg
 // in FLOW_FILE, COLL_PG for collectives; smaller first), then in order of readiness, keeping at most FW_CREDIT_BYTES
@@ -800,6 +803,8 @@ bool ReadConf(string network_topo,string network_conf) {
         conf >> priority_sched;
       } else if (key.compare("COLL_PG") == 0) {
         conf >> coll_pg;
+      } else if (key.compare("NIC_TOKEN_BUCKET") == 0) {
+        conf >> nic_token_bucket;
       } else if (key.compare("FW_SCHED") == 0) {
         conf >> fw_sched;
       } else if (key.compare("FW_CHUNK_BYTES") == 0) {
@@ -847,6 +852,13 @@ void SetConfig() {
   BEgressQueue::s_strictPriority = priority_sched;
   if (priority_sched || coll_pg != 3)
     std::cout << "priorities: " << (priority_sched ? "strict" : "round robin") << ", collective pg " << coll_pg << std::endl;
+  if (nic_token_bucket > 1) {
+    std::cerr << "NIC_TOKEN_BUCKET must be 0 or 1" << std::endl;
+    exit(-1);
+  }
+  RdmaHw::s_tokenBucket = nic_token_bucket;  // FIX-031
+  if (!nic_token_bucket)
+    std::cout << "NIC pacing: gap from the last packet's actual start (NIC_TOKEN_BUCKET 0)" << std::endl;
   if (qps_per_conn < 1 || qps_per_conn > 256 || qp_split > 1) {
     std::cerr << "QPS_PER_CONNECTION must be 1-256 and QP_SPLIT 0 or 1" << std::endl;
     exit(-1);
