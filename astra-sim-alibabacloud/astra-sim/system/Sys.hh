@@ -158,6 +158,7 @@ class Sys : public Callable {
   int total_nodes;
   static Tick offset;
   static std::vector<Sys*> all_generators;
+  static AstraNetworkAPI* clock_NI; // the clock of boostedTick(); networks are never deleted
   static uint8_t* dummy_data;
   uint64_t streams_injected;
   uint64_t streams_finished;
