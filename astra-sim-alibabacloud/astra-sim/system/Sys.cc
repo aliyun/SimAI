@@ -41,6 +41,7 @@ std::atomic<bool> Sys::g_sys_inCriticalSection(false);
 Tick Sys::offset = 0;
 uint8_t* Sys::dummy_data = new uint8_t[2];
 std::vector<Sys*> Sys::all_generators;
+AstraNetworkAPI* Sys::clock_NI = nullptr;
 
 Sys::~Sys() {
   end_sim_time = std::chrono::high_resolution_clock::now();
@@ -153,6 +154,8 @@ Sys::Sys(
 
   start_sim_time = std::chrono::high_resolution_clock::now();
   this->NI = NI;
+  if (clock_NI == nullptr)  // the systems are constructed one by one before the simulation runs
+    clock_NI = NI;
   this->MEM = MEM;
   this->id = id;
   this->npu_offset=npu_offset;
@@ -1733,6 +1736,12 @@ void Sys::exitSimLoop(std::string msg) {
   return;
 }
 Tick Sys::boostedTick() {
+  // Every network returns the same simulator time. Reading all_generators raced with another thread (MTP) deleting
+  // the Sys it found (a rank whose workload had finished), so the time comes from a network that is never deleted.
+  if (clock_NI != nullptr) {
+    Tick tick = clock_NI->sim_get_time().time_val / CLOCK_PERIOD;
+    return tick + offset;
+  }
   Sys* ts = all_generators[0];
   if (ts == nullptr) {
     for (int i = 1; i < all_generators.size(); i++) {
