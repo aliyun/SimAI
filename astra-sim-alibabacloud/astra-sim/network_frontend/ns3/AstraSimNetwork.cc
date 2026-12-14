@@ -318,6 +318,10 @@ int main(int argc, char *argv[]) {
     );
     systems[j ]->nvswitch_id = node2nvswitch[j];
     systems[j ]->num_gpus = nodes_num - nvswitch_num;
+    // Run each rank's collectives in the order they were issued, as NCCL does on a communicator. The default
+    // LIFO lets a newly issued collective overtake a queued one depending on local timing, so the ranks of one
+    // group can start different collectives and wait on each other forever (seen once ECMP spreads their flows).
+    systems[j ]->scheduling_policy = AstraSim::SchedulingPolicy::FIFO;
   }
   for (int i = 0; i < nodes_num; i++) {
     systems[i]->workload->fire();
