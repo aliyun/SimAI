@@ -691,6 +691,16 @@ void SetConfig() {
   }
 }
 
+// PFC headroom of a switch port: what can still arrive after a pause is sent. That is 2 x rate x delay plus the
+// packets already committed (the pause waits behind one on the reverse link, the sender finishes its own), so it
+// cannot be smaller than a few packets on short links such as NVLink.
+uint32_t pfc_headroom(uint64_t rate_bps, uint64_t delay_ns) {
+  uint64_t packet = packet_payload_size + CustomHeader::GetStaticWholeHeaderSize();
+  uint64_t by_delay = rate_bps * delay_ns / 8 / 1000000000 * 3;
+  uint64_t in_flight = rate_bps * delay_ns / 8 / 1000000000 * 2 + 4 * packet;
+  return (uint32_t)std::max(by_delay, in_flight);
+}
+
 void SetupNetwork(void (*qp_finish)(FILE *, Ptr<RdmaQueuePair>),void (*send_finish)(FILE *, Ptr<RdmaQueuePair>)) {
 
   topof.open(topology_file.c_str());
@@ -858,7 +868,7 @@ void SetupNetwork(void (*qp_finish)(FILE *, Ptr<RdmaQueuePair>),void (*send_fini
         uint64_t delay = DynamicCast<QbbChannel>(dev->GetChannel())
                              ->GetDelay()
                              .GetTimeStep();
-        uint32_t headroom = rate * delay / 8 / 1000000000 * 3;
+        uint32_t headroom = pfc_headroom(rate, delay);
         sw->m_mmu->ConfigHdrm(j, headroom);
         sw->m_mmu->pfc_a_shift[j] = shift;
         while (rate > nic_rate && sw->m_mmu->pfc_a_shift[j] > 0) {
@@ -878,7 +888,7 @@ void SetupNetwork(void (*qp_finish)(FILE *, Ptr<RdmaQueuePair>),void (*send_fini
         uint64_t delay = DynamicCast<QbbChannel>(dev->GetChannel())
                              ->GetDelay()
                              .GetTimeStep();
-        uint32_t headroom = rate * delay / 8 / 1000000000 * 3;
+        uint32_t headroom = pfc_headroom(rate, delay);
         sw->m_mmu->ConfigHdrm(j, headroom);
         sw->m_mmu->pfc_a_shift[j] = shift;
         while (rate > nic_rate && sw->m_mmu->pfc_a_shift[j] > 0) {
