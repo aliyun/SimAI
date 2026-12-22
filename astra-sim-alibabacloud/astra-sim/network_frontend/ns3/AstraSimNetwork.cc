@@ -13,6 +13,7 @@
 *limitations under the License.
 */
 
+#include <atomic>
 #include "astra-sim/system/AstraNetworkAPI.hh"
 #include "astra-sim/system/Sys.hh"
 #include "astra-sim/system/RecvPacketEventHadndlerData.hh"
@@ -72,6 +73,12 @@ public:
   ~ASTRASimNetwork() {}
   int sim_comm_size(AstraSim::sim_comm comm, int *size) { return 0; }
   int sim_finish() {
+    // Every Sys destroyed once all workloads are done calls this, under MTP possibly from several threads at the same
+    // time; concurrent calls of exit() are undefined behaviour (segfault in the exit handlers), so only the first one
+    // goes on.
+    static std::atomic<bool> finishing{false};
+    if (finishing.exchange(true))
+      return 0;
     for (auto it = nodeHash.begin(); it != nodeHash.end(); it++) {
       pair<int, int> p = it->first;
       if (p.second == 0) {
