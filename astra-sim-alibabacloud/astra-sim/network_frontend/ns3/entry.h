@@ -336,6 +336,17 @@ void notify_sender_packet_arrivered_receiver(int sender_node, int receiver_node,
   }
 }
 
+// The receiver's part of a finished QP. qp_finish() runs on the sender's logical process (MTP); the receiver's RxQp and
+// astra-sim state belong to the receiver's, so this is scheduled there.
+void receiver_qp_finish(uint32_t sid, uint32_t did, uint16_t pg, uint16_t sport,
+                        uint64_t notify_size, AstraSim::ncclFlowTag flowTag) {
+  Ptr<RdmaDriver> rdma = n.Get(did)->GetObject<RdmaDriver>();
+  rdma->m_rdma->DeleteRxQp(serverAddress[sid].Get(), pg, sport);
+  if (notify_size > 0) {
+    notify_receiver_receive_data(sid, did, notify_size, flowTag);
+  }
+}
+
 void qp_finish(FILE *fout, Ptr<RdmaQueuePair> q) {
   uint32_t sid = ip_to_node_id(q->sip), did = ip_to_node_id(q->dip);
   uint64_t base_rtt = pairRtt[sid][did], b = pairBw[sid][did];
@@ -351,14 +362,11 @@ void qp_finish(FILE *fout, Ptr<RdmaQueuePair> q) {
   fflush(fout);
 
   AstraSim::ncclFlowTag flowTag;
-  uint64_t notify_size;
+  uint64_t notify_size = 0;
   {
     #ifdef NS3_MTP
     MtpInterface::explicitCriticalSection cs;
     #endif
-    Ptr<Node> dstNode = n.Get(did);
-    Ptr<RdmaDriver> rdma = dstNode->GetObject<RdmaDriver>();
-    rdma->m_rdma->DeleteRxQp(q->sip.Get(), q->m_pg, q->sport);
     MockNcclLog* NcclLog = MockNcclLog::getInstance();
     NcclLog->writeLog(NcclLogLevel::DEBUG,"qp finish, src:  %d did:  %d port:  %d total bytes:  %llu at the tick:  %d",sid,did,q->sport,q->m_size,AstraSim::Sys::boostedTick());
     if (sender_src_port_map.find(make_pair(q->sport, make_pair(sid, did))) ==
@@ -369,19 +377,16 @@ void qp_finish(FILE *fout, Ptr<RdmaQueuePair> q) {
     flowTag = sender_src_port_map[make_pair(q->sport, make_pair(sid, did))];
     sender_src_port_map.erase(make_pair(q->sport, make_pair(sid, did)));
     received_chunksize[std::make_pair(flowTag.current_flow_id,std::make_pair(sid,did))]+=q->m_size;
-    if(!is_receive_finished(sid,did,flowTag)) {
-      #ifdef NS3_MTP
-      cs.ExitSection();
-      #endif
-      return; 
+    if(is_receive_finished(sid,did,flowTag)) {
+      notify_size = received_chunksize[std::make_pair(flowTag.current_flow_id,std::make_pair(sid,did))];
+      received_chunksize.erase(std::make_pair(flowTag.current_flow_id,std::make_pair(sid,did)));
     }
-    notify_size = received_chunksize[std::make_pair(flowTag.current_flow_id,std::make_pair(sid,did))];
-    received_chunksize.erase(std::make_pair(flowTag.current_flow_id,std::make_pair(sid,did)));    
     #ifdef NS3_MTP
     cs.ExitSection();
     #endif
   }
-  notify_receiver_receive_data(sid, did, notify_size, flowTag);
+  Simulator::ScheduleWithContext(did, Time(0), &receiver_qp_finish, sid, did, q->m_pg, q->sport,
+                                 notify_size, flowTag);
 }
 
 void send_finish(FILE *fout, Ptr<RdmaQueuePair> q) {
