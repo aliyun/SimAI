@@ -755,13 +755,6 @@ void SetupNetwork(void (*qp_finish)(FILE *, Ptr<RdmaQueuePair>),void (*send_fini
 
   NS_LOG_INFO("Create channels.");
 
-  Ptr<RateErrorModel> rem = CreateObject<RateErrorModel>();
-  Ptr<UniformRandomVariable> uv = CreateObject<UniformRandomVariable>();
-  rem->SetRandomVariable(uv);
-  uv->SetStream(50);
-  rem->SetAttribute("ErrorRate", DoubleValue(error_rate_per_link));
-  rem->SetAttribute("ErrorUnit", StringValue("ERROR_UNIT_PACKET"));
-
   FILE *pfc_file = fopen(pfc_output_file.c_str(), "w");
 
   QbbHelper qbb;
@@ -776,21 +769,21 @@ void SetupNetwork(void (*qp_finish)(FILE *, Ptr<RdmaQueuePair>),void (*send_fini
     qbb.SetDeviceAttribute("DataRate", StringValue(data_rate));
     qbb.SetChannelAttribute("Delay", StringValue(link_delay));
 
-    if (error_rate > 0) {
-      Ptr<RateErrorModel> rem = CreateObject<RateErrorModel>();
-      Ptr<UniformRandomVariable> uv = CreateObject<UniformRandomVariable>();
-      rem->SetRandomVariable(uv);
-      uv->SetStream(50);
-      rem->SetAttribute("ErrorRate", DoubleValue(error_rate));
-      rem->SetAttribute("ErrorUnit", StringValue("ERROR_UNIT_PACKET"));
-      qbb.SetDeviceAttribute("ReceiveErrorModel", PointerValue(rem));
-    } else {
-      qbb.SetDeviceAttribute("ReceiveErrorModel", PointerValue(rem));
-    }
-
     fflush(stdout);
 
     NetDeviceContainer d = qbb.Install(snode, dnode);
+    // A loss model per receiving device, only on lossy links. The link's rate overrides ERROR_RATE_PER_LINK. A model
+    // shared between devices is drawn from by several threads, and equal streams drop the same packets on every link.
+    double rate = error_rate > 0 ? error_rate : error_rate_per_link;
+    if (rate > 0) {
+      for (uint32_t k = 0; k < 2; k++) {
+        Ptr<RateErrorModel> rem = CreateObject<RateErrorModel>();
+        rem->SetRandomVariable(CreateObject<UniformRandomVariable>());
+        rem->SetAttribute("ErrorRate", DoubleValue(rate));
+        rem->SetAttribute("ErrorUnit", StringValue("ERROR_UNIT_PACKET"));
+        DynamicCast<QbbNetDevice>(d.Get(k))->SetReceiveErrorModel(rem);
+      }
+    }
     if (snode->GetNodeType() == 0 || snode->GetNodeType() == 2) {
       Ptr<Ipv4> ipv4 = snode->GetObject<Ipv4>();
       ipv4->AddInterface(d.Get(0));
