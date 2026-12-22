@@ -13,6 +13,7 @@
 *limitations under the License.
 */
 
+#include <atomic>
 #include "astra-sim/system/AstraNetworkAPI.hh"
 #include "astra-sim/system/Sys.hh"
 #include "astra-sim/system/RecvPacketEventHadndlerData.hh"
@@ -60,6 +61,9 @@ struct sim_event {
   string fnType;
 };
 
+// set by the first sim_finish(), i.e. once every workload is done
+static std::atomic<bool> workload_finished{false};
+
 class ASTRASimNetwork : public AstraSim::AstraNetworkAPI {
 private:
   int npu_offset;
@@ -72,6 +76,11 @@ public:
   ~ASTRASimNetwork() {}
   int sim_comm_size(AstraSim::sim_comm comm, int *size) { return 0; }
   int sim_finish() {
+    // Every Sys destroyed once all workloads are done calls this, under MTP possibly from several threads at the same
+    // time; concurrent calls of exit() are undefined behaviour (segfault in the exit handlers), so only the first one
+    // goes on.
+    if (workload_finished.exchange(true))
+      return 0;
     for (auto it = nodeHash.begin(); it != nodeHash.end(); it++) {
       pair<int, int> p = it->first;
       if (p.second == 0) {
@@ -331,5 +340,12 @@ int main(int argc, char *argv[]) {
   #ifdef NS3_MPI
   MpiInterface::Disable ();
   #endif
+  // A finished workload leaves through sim_finish() -> exit(0). Getting here without it means the simulation ran out of
+  // events first (a lost packet, a collective that never completes, ...), so the output files are incomplete.
+  if (!workload_finished) {
+    std::cerr << "ERROR: the simulation ran out of events before the workload finished; the results are incomplete"
+              << std::endl;
+    return 1;
+  }
   return 0;
 }
