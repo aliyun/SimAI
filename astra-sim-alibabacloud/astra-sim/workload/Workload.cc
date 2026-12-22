@@ -1509,6 +1509,18 @@ bool Workload::initialize_workload(std::string name) {
     } else {
       selected_involved_dimensions = general_involved_dimensions;
     }
+    // with TP = 1 the forward and input-gradient columns involve no dimension, so an EP or DP_EP
+    // collective there never ran (no phase, no flow). It takes the data dimensions; its flows still come from
+    // the EP / DP_EP group. TP collectives with TP = 1 stay empty, and TP > 1 is unchanged.
+    if (model_parallel_npu_group == 1) {
+      auto ep_group = [](MockNccl::GroupType g) {
+        return g == MockNccl::GroupType::EP || g == MockNccl::GroupType::DP_EP;
+      };
+      if (ep_group(fp_group_type))
+        selected_involved_dimensions["fwd"] = selected_involved_dimensions["wg"];
+      if (ep_group(ig_group_type))
+        selected_involved_dimensions["ig"] = selected_involved_dimensions["wg"];
+    }
     Layer* l = new Layer(
         id,
         i,
