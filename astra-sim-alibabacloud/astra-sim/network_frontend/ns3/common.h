@@ -111,7 +111,7 @@ std::ifstream topof, flowf, tracef;
 
 NodeContainer n;
 
-uint64_t nic_rate;
+uint64_t nic_rate, nvlink_rate;
 
 uint64_t maxRtt, maxBdp;
 
@@ -449,12 +449,26 @@ string get_output_file_name(string config_file, string output_file){
 	return ans;
 }
 
-uint64_t get_nic_rate(NodeContainer &n) {
-  for (uint32_t i = 0; i < n.GetN(); i++)
-    if (n.Get(i)->GetNodeType() == 0)
-      return DynamicCast<QbbNetDevice>(n.Get(i)->GetDevice(1))
-          ->GetDataRate()
-          .GetBitRate();
+// Rate of the hosts' links to nodes of the given type (1: switch, i.e. the NIC; 2: NVSwitch, i.e.
+// NVLink). A port faster than this gets a larger PFC threshold. Device 1 of a host is usually its
+// NVLink, not its NIC, so the device index cannot be used.
+uint64_t get_host_link_rate(NodeContainer &n, uint32_t peer_type) {
+  uint64_t rate = 0;
+  for (uint32_t i = 0; i < n.GetN(); i++) {
+    if (n.Get(i)->GetNodeType() != 0)
+      continue;
+    for (auto &it : nbr2if[n.Get(i)]) {
+      if (it.first->GetNodeType() != peer_type)
+        continue;
+      if (rate != 0 && it.second.bw != rate) {
+        std::cerr << "hosts' links to node type " << peer_type << " have different rates: " << rate
+                  << " and " << it.second.bw << std::endl;
+        exit(-1);
+      }
+      rate = it.second.bw;
+    }
+  }
+  return rate;
 }
 
 bool ReadConf(string network_topo,string network_conf) {
@@ -838,7 +852,12 @@ void SetupNetwork(void (*qp_finish)(FILE *, Ptr<RdmaQueuePair>),void (*send_fini
                                     DynamicCast<QbbNetDevice>(d.Get(1))));
   }
 
-  nic_rate = get_nic_rate(n);
+  nic_rate = get_host_link_rate(n, 1);
+  nvlink_rate = get_host_link_rate(n, 2);
+  if (nic_rate == 0) {
+    std::cerr << "no host is connected to a switch" << std::endl;
+    exit(-1);
+  }
   for (uint32_t i = 0; i < node_num; i++) {
     if (n.Get(i)->GetNodeType() == 1) { 
       Ptr<SwitchNode> sw = DynamicCast<SwitchNode>(n.Get(i));
@@ -881,7 +900,7 @@ void SetupNetwork(void (*qp_finish)(FILE *, Ptr<RdmaQueuePair>),void (*send_fini
         uint32_t headroom = rate * delay / 8 / 1000000000 * 3;
         sw->m_mmu->ConfigHdrm(j, headroom);
         sw->m_mmu->pfc_a_shift[j] = shift;
-        while (rate > nic_rate && sw->m_mmu->pfc_a_shift[j] > 0) {
+        while (rate > nvlink_rate && sw->m_mmu->pfc_a_shift[j] > 0) {
           sw->m_mmu->pfc_a_shift[j]--;
           rate /= 2;
         }
